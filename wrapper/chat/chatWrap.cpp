@@ -82,6 +82,7 @@ ChatWrap::ChatWrap(QObject* parent) : QAbstractListModel(parent), client_(new Ol
         loadModels();
         if (capabilitiesModel_ != AppSessionWrap::instance()->currentModel()) loadCapabilities();
     });
+    connect(session, &AppSessionWrap::chatsChanged, this, &ChatWrap::dropDeletedBackgroundReplies);
     connect(session, &AppSessionWrap::modelsChanged, this, &ChatWrap::loadModels);
     connect(session, &AppSessionWrap::charactersChanged, this, &ChatWrap::loadCharacters);
     loadCharacters();
@@ -93,6 +94,8 @@ ChatWrap::ChatWrap(QObject* parent) : QAbstractListModel(parent), client_(new Ol
 ChatWrap::~ChatWrap()
 {
     if (reply_) reply_->abort();
+    for (auto& [id, b] : background_)
+        if (b.reply) b.reply->abort();
 }
 
 int ChatWrap::rowCount(const QModelIndex& parent) const
@@ -175,10 +178,13 @@ void ChatWrap::addNotice(const QString& text)
 
 void ChatWrap::openCurrentChat()
 {
-    if (reply_) reply_->abort();
+    parkReply();
     auto* session = AppSessionWrap::instance();
     const QString id = session->currentChatId();
-    const auto record = id.isEmpty() ? std::nullopt : chatStore().load(id.toStdString());
+    const auto running = background_.find(id);
+    const auto record = id.isEmpty() ? std::nullopt
+                        : running != background_.end() ? std::optional(running->second.record)
+                                                       : chatStore().load(id.toStdString());
     if (!record) {
         if (!id.isEmpty()) session->setCurrentChatId(QString());   // deleted meanwhile
         startEmptyChat();
@@ -188,8 +194,16 @@ void ChatWrap::openCurrentChat()
     chatId_ = id;
     title_ = QString::fromStdString(record->title);
     beginResetModel();
-    conversation_.setSystemPrompt(record->systemPrompt);
-    conversation_.restore(record->messages, readBase64);
+    if (running != background_.end()) {
+        conversation_ = std::move(running->second.conversation);
+        reply_ = running->second.reply;
+        replyRow_ = running->second.row;
+        replySerial_ = running->second.serial;
+        background_.erase(running);
+    } else {
+        conversation_.setSystemPrompt(record->systemPrompt);
+        conversation_.restore(record->messages, readBase64);
+    }
     endResetModel();
     session->setActiveCharacter(QString::fromStdString(record->characterId), QString::fromStdString(record->characterName),
                                 QString::fromStdString(record->systemPrompt), QString::fromStdString(record->greeting),
@@ -203,6 +217,7 @@ void ChatWrap::openCurrentChat()
 
 void ChatWrap::startEmptyChat()
 {
+    parkReply();
     auto* session = AppSessionWrap::instance();
     chatId_.clear();
     title_.clear();
@@ -221,7 +236,6 @@ void ChatWrap::startEmptyChat()
 
 void ChatWrap::newChat()
 {
-    stop();
     auto* session = AppSessionWrap::instance();
     if (session->currentChatId().isEmpty()) startEmptyChat();
     else session->setCurrentChatId(QString());   // the change opens an empty chat
@@ -236,9 +250,8 @@ void ChatWrap::onCharacterChanged()
     save();
 }
 
-void ChatWrap::save()
+ChatRecord ChatWrap::currentRecord() const
 {
-    if (loading_ || (chatId_.isEmpty() && !conversation_.hasUserEntry())) return;
     auto* session = AppSessionWrap::instance();
     ChatRecord record;
     record.id = chatId_.toStdString();
@@ -250,6 +263,14 @@ void ChatWrap::save()
     record.greeting = session->characterGreeting().toStdString();
     if (session->hasCharacterTemperature()) record.temperature = session->characterTemperature();
     record.messages = conversation_.stored();
+    return record;
+}
+
+void ChatWrap::save()
+{
+    if (loading_ || (chatId_.isEmpty() && !conversation_.hasUserEntry())) return;
+    auto* session = AppSessionWrap::instance();
+    const ChatRecord record = currentRecord();
     std::string error;
     const std::string id = chatStore().save(record, QDateTime::currentMSecsSinceEpoch(), &error);
     if (id.empty()) {
@@ -351,35 +372,52 @@ void ChatWrap::startReply()
 
     appendRow([&] { replyRow_ = conversation_.startReply(); });
     emit busyChanged();
+    const QString id = chatId_;
+    const int serial = replySerial_ = ++lastSerial_;
     reply_ = client_->stream(QStringLiteral("/api/chat"), QByteArray::fromStdString(body),
-                             [this](const std::string& line) { onChatLine(line); },
-                             [this](const OllamaClientWrap::Result& r) {
+                             [this, id, serial](const std::string& line) { onChatLine(id, serial, line); },
+                             [this, id, serial](const OllamaClientWrap::Result& r) {
         if (r.canceled()) return;    // stop() already ended the reply
-        endReply(r.ok() ? QString() : OllamaClientWrap::describe(r));
+        endReply(id, serial, r.ok() ? QString() : OllamaClientWrap::describe(r));
     });
 }
 
-void ChatWrap::onChatLine(const std::string& line)
+Conversation* ChatWrap::replyConversation(const QString& chatId, int serial)
 {
-    if (!conversation_.streaming()) return;
+    if (chatId == chatId_) return serial == replySerial_ && conversation_.streaming() ? &conversation_ : nullptr;
+    const auto running = background_.find(chatId);
+    if (running == background_.end() || running->second.serial != serial) return nullptr;
+    return &running->second.conversation;
+}
+
+void ChatWrap::onChatLine(const QString& chatId, int serial, const std::string& line)
+{
+    Conversation* conversation = replyConversation(chatId, serial);
+    if (!conversation) return;
+    const bool shown = conversation == &conversation_;
     const auto chunk = ollama::parseChatLine(line);
     if (!chunk) return;
     if (!chunk->error.empty()) {
-        endReply(QString::fromStdString(chunk->error));
+        endReply(chatId, serial, QString::fromStdString(chunk->error));
         return;
     }
-    if (!chunk->thinking.empty()) conversation_.appendThinking(chunk->thinking);
-    if (!chunk->content.empty()) conversation_.appendContent(chunk->content);
-    if (!chunk->thinking.empty() || !chunk->content.empty()) lastRowChanged();
+    if (!chunk->thinking.empty()) conversation->appendThinking(chunk->thinking);
+    if (!chunk->content.empty()) conversation->appendContent(chunk->content);
+    if (shown && (!chunk->thinking.empty() || !chunk->content.empty())) lastRowChanged();
     if (chunk->done) {
-        AppSessionWrap::instance()->setLastSpeed(chunk->evalCount, chunk->evalDurationNs);
-        endReply(QString());
+        if (shown) AppSessionWrap::instance()->setLastSpeed(chunk->evalCount, chunk->evalDurationNs);
+        endReply(chatId, serial, QString());
     }
 }
 
-void ChatWrap::endReply(const QString& error)
+void ChatWrap::endReply(const QString& chatId, int serial, const QString& error)
 {
-    if (!conversation_.streaming()) return;
+    Conversation* conversation = replyConversation(chatId, serial);
+    if (!conversation) return;
+    if (conversation != &conversation_) {
+        endBackgroundReply(chatId, error);
+        return;
+    }
     // No error and no "done": the server ended the stream early; what came is kept.
     if (error.isEmpty()) conversation_.finishReply();
     else conversation_.failReply(error.toStdString());
@@ -396,6 +434,56 @@ void ChatWrap::stop()
     emit busyChanged();
     if (reply_) reply_->abort();
     save();
+}
+
+void ChatWrap::endBackgroundReply(const QString& chatId, const QString& error)
+{
+    const auto running = background_.find(chatId);
+    if (running == background_.end()) return;
+    BackgroundReply b = std::move(running->second);
+    background_.erase(running);
+    if (error.isEmpty()) b.conversation.finishReply();
+    else b.conversation.failReply(error.toStdString());
+    if (!chatStore().load(chatId.toStdString())) return;   // deleted while the reply ran
+    b.record.messages = b.conversation.stored();
+    chatStore().save(b.record, QDateTime::currentMSecsSinceEpoch());
+    AppSessionWrap::instance()->notifyChatsChanged();
+}
+
+// Leaving the shown chat: a streaming reply moves to the background. One that could not be
+// saved (no chat id) is stopped instead.
+void ChatWrap::parkReply()
+{
+    if (!conversation_.streaming()) return;
+    if (chatId_.isEmpty()) {
+        stop();
+        return;
+    }
+    BackgroundReply b;
+    b.record = currentRecord();
+    b.reply = reply_;
+    b.row = replyRow_;
+    b.serial = replySerial_;
+    beginResetModel();
+    b.conversation = std::move(conversation_);
+    conversation_ = Conversation();
+    endResetModel();
+    reply_ = nullptr;
+    background_[chatId_] = std::move(b);
+    emit busyChanged();
+}
+
+void ChatWrap::dropDeletedBackgroundReplies()
+{
+    QStringList gone;
+    for (const auto& [id, b] : background_)
+        if (!chatStore().load(id.toStdString())) gone << id;
+    for (const QString& id : gone) {
+        const auto running = background_.find(id);
+        QPointer<QNetworkReply> reply = running->second.reply;
+        background_.erase(running);
+        if (reply) reply->abort();
+    }
 }
 
 void ChatWrap::lastRowChanged()

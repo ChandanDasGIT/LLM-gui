@@ -89,8 +89,9 @@ for p in libqwayland.so libqwayland-generic.so libqwayland-egl.so; do
 done
 export EXTRA_PLATFORM_PLUGINS="$PLATFORMS"
 
+# tls: HTTPS for the model search (Qt's OpenSSL backend loads the system's libssl).
 EXTRA=""
-for d in wayland-decoration-client wayland-graphics-integration-client wayland-shell-integration; do
+for d in tls wayland-decoration-client wayland-graphics-integration-client wayland-shell-integration; do
   if [ -d "$QT_PLUGINS/$d" ]; then EXTRA="${EXTRA:+$EXTRA;}$d"; fi
 done
 export EXTRA_QT_PLUGINS="$EXTRA"

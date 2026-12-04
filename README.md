@@ -12,7 +12,7 @@ LLM-gui talks to Ollama, which runs the models. Install it from
 (`ollama serve`, or the service your install set up). LLM-gui looks for it at
 `http://localhost:11434`; the status strip at the bottom shows whether it answers.
 
-You can install models from inside LLM-gui (Models → Recommended, or Manual).
+You can install models from inside LLM-gui (Models → Ollama, Hugging Face, or Manual).
 
 ## Installation
 
@@ -123,13 +123,15 @@ afterwards shows as "no longer on disk" and is not sent again.
   above the reply. Enter sends, Shift+Enter adds a line, Esc stops a reply.
 - **Images**: attach or drop PNG, JPEG or WebP images when the model can see them.
 - **History**: every chat is saved and listed in the sidebar by day; reopen or delete it there.
+  Leaving a chat while it answers keeps the reply running; it is saved when it ends.
 - **New chat**: pick a model and a character to start with; switch either later from the
   prompt box.
 - **Slash commands**: `/clear` (new chat), `/model <name>`, `/models`, `/characters`.
 - **Model manager**:
-  - *Recommended*: models from ollama.com sorted by category (general, coding, reasoning,
-    writing, vision, tiny), each rated for your graphics card and memory
-    (fits the GPU, partly on the CPU, or too big). Install with progress and Cancel.
+  - *Ollama* and *Hugging Face*: search ollama.com or Hugging Face's GGUF models (empty search:
+    the most popular), filter by censored or uncensored, sort by size or by best fit for your
+    PC, and open a result to see its tags or quants, each rated for your scanned graphics card
+    and memory (fits the GPU, partly on the CPU, or too big). Install with progress and Cancel.
   - *Installed*: size, parameters and quantization, with Use and Remove.
   - *Manual*: install any Ollama tag (also `hf.co/user/repo:quant`), or import a local
     `.gguf` file under a name you choose.
@@ -140,7 +142,12 @@ afterwards shows as "no longer on disk" and is not sent again.
 Limits, said plainly:
 
 - The fit rating is an estimate from download size and memory, not a speed promise.
-- The recommended list is a snapshot of ollama.com (2026-11-24); it goes stale until updated.
+- Search needs the internet. ollama.com has no search API, so its tab reads the site's web
+  pages and can break when the site changes.
+- The censored / uncensored filter is a guess from words in the name, description and tags
+  ("uncensored", "abliterated", "dolphin", ...); it misses some models and mislabels others.
+- Hugging Face models that need a login (gated) or are split into several files are shown
+  but cannot be installed from the search.
 - Graphics memory is read for NVIDIA (`nvidia-smi`) and AMD cards; others count as CPU only.
 - An imported `.gguf` takes twice the disk space until you delete the original, and a file
   without a chat template can answer badly.

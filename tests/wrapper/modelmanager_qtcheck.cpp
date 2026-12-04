@@ -3,6 +3,7 @@
 
 #include "wrapper/common/appSession/appSessionWrap.h"
 #include "wrapper/modelManager/modelManagerWrap.h"
+#include "wrapper/modelManager/search/searchWrap.h"
 
 #include "common/json.h"
 #include "modelManager/sha256.h"
@@ -20,37 +21,287 @@ QVariant role(ModelListModel* m, int row, const char* name)
     return m->data(m->index(row), m->roleNames().key(name));
 }
 
-int rowNamed(ModelListModel* m, const QString& name)
-{
-    for (int i = 0; i < m->rowCount(); ++i)
-        if (role(m, i, "name") == name) return i;
-    return -1;
-}
-
 } // namespace
 
-TEST(qtmodelmanager, hardware_recommended_and_installed)
+TEST(qtmodelmanager, hardware_and_installed)
 {
     FakeSession s;
     s.ollama->onJson("GET", "/api/tags", tags);
     AppSessionWrap::instance()->setCurrentModel("qwen3:8b");
     ModelManagerWrap manager;
-    CHECK(manager.categories().size() == 6 && manager.category() == "General");
     CHECK(manager.hardwareText().contains("GB RAM"));
-    CHECK(manager.snapshotText().contains("2026-11-24"));
     CHECK(QTest::qWaitFor([&] { return manager.installed()->rowCount() == 1; }, 3000));
     CHECK(manager.installedSummary() == "1 model · 5.2 GB on disk");
     CHECK(role(manager.installed(), 0, "details") == "5.2 GB · 8.2B · Q4_K_M" && role(manager.installed(), 0, "current").toBool());
+    CHECK(manager.isInstalled("qwen3:8b") && !manager.isInstalled("qwen3"));
+}
 
-    const int qwen = rowNamed(manager.recommended(), "qwen3:8b");
-    CHECK(qwen >= 0 && role(manager.recommended(), qwen, "installed").toBool());
-    CHECK(!role(manager.recommended(), qwen, "badge").toString().isEmpty());
-    const int general = manager.recommended()->rowCount();
-    manager.setCategory("Vision");
-    CHECK(manager.recommended()->rowCount() > 0 && manager.recommended()->rowCount() != general);
-    const int vision = manager.recommended()->rowCount();
+namespace {
+
+QVariant resultRole(SearchWrap& search, int row, const char* name)
+{
+    auto* m = search.results();
+    return m->data(m->index(row), m->roleNames().key(name));
+}
+
+QVariantMap variant(SearchWrap& search, int row, int index)
+{
+    return resultRole(search, row, "variants").toList().value(index).toMap();
+}
+
+QByteArray ollamaResult(const QByteArray& name, const QByteArray& description)
+{
+    return R"(<li><a href="/library/)" + name + R"(" class="group grid grid-cols-1"><h2 title=")" + name
+           + R"("><span >)" + name + R"(</span></h2><p class="mt-1">)" + description
+           + R"(</p><span class="x" title="1,234 downloads"><svg><path d="M0"/></svg>1.2K</span><span  class="b">7b</span></a></li>)";
+}
+
+const QByteArray tagsPage = R"(
+<input class="command hidden" value="qwen3:8b" /><button><svg><path d="M1"/></svg></button></span>
+<p class="col-span-2">5.2GB</p><p class="col-span-2">40K</p><div class="col-span-2">Text</div>
+<input class="command hidden" value="qwen3:huge" />
+<p class="col-span-2">900GB</p><p class="col-span-2">40K</p><div class="col-span-2">Text</div>
+)";
+
+} // namespace
+
+TEST(qtmodelmanager, ollama_search_filter_pages_and_tags)
+{
+    FakeSession s;
+    s.ollama->onJson("GET", "/api/tags", tags);
+    s.ollama->onJson("GET", "/search?q=&c=local",
+                     "<ul>" + ollamaResult("qwen3", "Qwen3 by Alibaba") + ollamaResult("llama2-uncensored", "Uncensored Llama 2")
+                         + R"(</ul><div hx-get="/search?page=2"></div>)");
+    s.ollama->onJson("GET", "/search?q=&c=local&page=2", ollamaResult("dolphin-mistral", "The Dolphin model"));
+    s.ollama->onJson("GET", "/library/qwen3/tags", tagsPage);
+    AppSessionWrap::instance()->setCurrentModel("qwen3:8b");
+    ModelManagerWrap manager;
+    SearchWrap search;
+    search.setBaseUrl(s.ollama->url());
+    search.setManager(&manager);
+    CHECK(QTest::qWaitFor([&] { return manager.installed()->rowCount() == 1; }, 3000));
+
+    search.search();
+    CHECK(search.loading() && search.status().contains("ollama.com"));
+    CHECK(QTest::qWaitFor([&] { return !search.loading(); }, 3000));
+    CHECK(search.status().isEmpty() && search.hasMore() && search.results()->rowCount() == 2);
+    CHECK(resultRole(search, 0, "name") == "qwen3" && resultRole(search, 0, "description") == "Qwen3 by Alibaba");
+    CHECK(resultRole(search, 0, "details") == "1.2K downloads · 7b");
+    CHECK(!resultRole(search, 0, "uncensored").toBool() && resultRole(search, 1, "uncensored").toBool());
+
+    search.setCensorship(1);                               // "censored" only filters what is loaded
+    CHECK(search.results()->rowCount() == 1 && resultRole(search, 0, "name") == "qwen3");
+    search.setCensorship(0);
+    CHECK(search.results()->rowCount() == 2 && s.ollama->requestsTo("/search?q=&c=local").size() == 1);
+
+    search.more();
+    CHECK(QTest::qWaitFor([&] { return search.results()->rowCount() == 3; }, 3000));
+    CHECK(!search.hasMore() && resultRole(search, 2, "uncensored").toBool());   // "dolphin"
+    CHECK(s.ollama->requestsTo("/search?q=&c=local&page=2").value(0).headers.toLower().contains("hx-request: true"));
+
+    search.toggle(resultRole(search, 0, "name").toString());
+    CHECK(resultRole(search, 0, "expanded").toBool());
+    CHECK(QTest::qWaitFor([&] { return resultRole(search, 0, "variants").toList().size() == 1; }, 3000));
+    CHECK(variant(search, 0, 0)["name"] == "qwen3:8b" && variant(search, 0, 0)["details"] == "5.2GB · 40K context · Text");
+    CHECK(variant(search, 0, 0)["installed"].toBool() && variant(search, 0, 0)["current"].toBool());
+    CHECK(resultRole(search, 0, "note").toString().contains("1 too big"));
     manager.setShowAll(true);
-    CHECK(manager.recommended()->rowCount() >= vision);
+    CHECK(resultRole(search, 0, "variants").toList().size() == 2 && variant(search, 0, 1)["badgeLevel"] == 2);
+    search.toggle(resultRole(search, 0, "name").toString());
+    CHECK(!resultRole(search, 0, "expanded").toBool());
+
+    // "uncensored" searches the site for the query plus each word and merges the results.
+    s.ollama->onJson("GET", "/search?q=llama%20uncensored&c=local",
+                     ollamaResult("llama2-uncensored", "Uncensored Llama 2") + ollamaResult("qwen3", "Qwen3 by Alibaba")
+                         + R"(<div hx-get="/search?page=2"></div>)");
+    s.ollama->onJson("GET", "/search?q=llama%20abliterated&c=local",
+                     ollamaResult("llama-abliterated", "Refusals removed") + ollamaResult("llama2-uncensored", "Uncensored Llama 2"));
+    s.ollama->onJson("GET", "/search?q=llama%20uncensored&c=local&page=2", ollamaResult("dolphin-mistral", "The Dolphin model"));
+    s.ollama->onJson("GET", "/search?q=llama&c=local", ollamaResult("llama3", "Meta Llama 3"));
+    search.setQuery("llama");
+    search.setCensorship(2);
+    CHECK(search.loading());
+    CHECK(QTest::qWaitFor([&] { return !search.loading(); }, 3000));
+    CHECK(search.status().isEmpty() && search.hasMore() && search.results()->rowCount() == 2);
+    CHECK(resultRole(search, 0, "name") == "llama2-uncensored" && resultRole(search, 1, "name") == "llama-abliterated");
+    search.more();                                         // only the search that has another page
+    CHECK(QTest::qWaitFor([&] { return search.results()->rowCount() == 3; }, 3000));
+    CHECK(resultRole(search, 2, "name") == "dolphin-mistral" && !search.hasMore());
+    CHECK(s.ollama->requestsTo("/search?q=llama%20abliterated&c=local&page=2").isEmpty());
+    search.setCensorship(0);                               // back to one plain search
+    CHECK(QTest::qWaitFor([&] { return !search.loading() && search.results()->rowCount() == 1; }, 3000));
+    CHECK(resultRole(search, 0, "name") == "llama3" && s.ollama->requestsTo("/search?q=llama&c=local").size() == 1);
+
+    search.setQuery("nothing here");
+    s.ollama->onJson("GET", "/search?q=nothing%20here&c=local", "<ul></ul>");
+    search.search();
+    CHECK(QTest::qWaitFor([&] { return !search.loading(); }, 3000));
+    CHECK(search.results()->rowCount() == 0 && search.status() == "No models found.");
+}
+
+TEST(qtmodelmanager, hugging_face_search_and_quants)
+{
+    FakeSession s;
+    s.ollama->onJson("GET", "/api/tags", R"({"models":[]})");
+    const QByteArray first = "/api/models?filter=gguf&sort=downloads&limit=20"
+                             "&expand[]=downloads&expand[]=likes&expand[]=tags&expand[]=gated&expand[]=pipeline_tag&search=qwen";
+    FakeOllama::Response page;
+    page.body = R"([{"id":"unsloth/Qwen3-8B-GGUF","downloads":1500000,"likes":250,"gated":false,
+                     "tags":["gguf","license:apache-2.0"],"pipeline_tag":"text-generation"},
+                    {"id":"someone/Qwen3-8B-abliterated-GGUF","downloads":10,"likes":1,"gated":"manual","tags":["gguf"]}])";
+    page.headers = "Link: <https://huggingface.co/api/models?search=qwen&cursor=abc>; rel=\"next\"\r\n";
+    s.ollama->on("GET", first, page);
+    s.ollama->onJson("GET", "/api/models?search=qwen&cursor=abc", "[]");
+    s.ollama->onJson("GET", "/api/models/unsloth/Qwen3-8B-GGUF/tree/main?recursive=true", R"([
+        {"type":"file","path":"Qwen3-8B-Q4_K_M.gguf","size":5000000000},
+        {"type":"file","path":"mmproj-F16.gguf","size":600000000},
+        {"type":"file","path":"BF16/Qwen3-8B-BF16-00001-of-00002.gguf","size":800000000},
+        {"type":"file","path":"BF16/Qwen3-8B-BF16-00002-of-00002.gguf","size":800000000}])");
+    s.ollama->onJson("GET", "/api/models/someone/Qwen3-8B-abliterated-GGUF/tree/main?recursive=true",
+                     R"([{"type":"file","path":"x-Q4_0.gguf","size":4000000000}])");
+    ModelManagerWrap manager;
+    manager.setShowAll(true);
+    SearchWrap search;
+    search.setSource("huggingface");
+    search.setBaseUrl(s.ollama->url());
+    search.setManager(&manager);
+    search.setQuery("qwen");
+    search.search();
+    CHECK(QTest::qWaitFor([&] { return !search.loading(); }, 3000));
+    CHECK(search.status().isEmpty() && search.results()->rowCount() == 2 && search.hasMore());
+    CHECK(resultRole(search, 0, "details") == "1.5M downloads · 250 likes · text-generation · licence: apache-2.0");
+    CHECK(resultRole(search, 1, "uncensored").toBool() && resultRole(search, 1, "details").toString().endsWith("gated"));
+
+    search.toggle(resultRole(search, 0, "name").toString());
+    CHECK(QTest::qWaitFor([&] { return resultRole(search, 0, "variants").toList().size() == 2; }, 3000));
+    CHECK(variant(search, 0, 0)["name"] == "hf.co/unsloth/Qwen3-8B-GGUF:Q4_K_M" && variant(search, 0, 0)["label"] == "Q4_K_M");
+    CHECK(variant(search, 0, 0)["blocked"].toString().isEmpty() && variant(search, 0, 0)["details"] == "5.0 GB · Qwen3-8B-Q4_K_M.gguf");
+    CHECK(variant(search, 0, 1)["label"] == "BF16" && variant(search, 0, 1)["blocked"].toString().contains("Split"));
+    search.toggle(resultRole(search, 1, "name").toString());
+    CHECK(QTest::qWaitFor([&] { return resultRole(search, 1, "variants").toList().size() == 1; }, 3000));
+    CHECK(variant(search, 1, 0)["blocked"].toString().startsWith("Gated"));
+
+    search.more();
+    CHECK(QTest::qWaitFor([&] { return !search.loading(); }, 3000));
+    CHECK(!search.hasMore() && search.results()->rowCount() == 2);
+
+    // "uncensored": one search per word; here the "abliterated" one fails, the other still shows.
+    const QByteArray base = first.left(first.indexOf("&search="));
+    s.ollama->onJson("GET", base + "&search=qwen%20uncensored",
+                     R"([{"id":"a/Qwen3-8B-Uncensored-GGUF","downloads":5,"likes":1,"gated":false,"tags":["gguf"]}])");
+    search.setCensorship(2);
+    CHECK(QTest::qWaitFor([&] { return !search.loading(); }, 3000));
+    CHECK(search.results()->rowCount() == 1 && resultRole(search, 0, "name") == "a/Qwen3-8B-Uncensored-GGUF");
+    CHECK(search.status().startsWith("Part of the search failed. Could not reach Hugging Face"));
+    CHECK(s.ollama->requestsTo(base + "&search=qwen%20abliterated").size() == 1);
+}
+
+namespace {
+
+QByteArray tagsOf(const QList<QPair<QByteArray, QByteArray>>& tags)
+{
+    QByteArray html;
+    for (const auto& [name, size] : tags)
+        html += R"(<input class="command hidden" value=")" + name + R"(" /><p class="c">)" + size
+                + R"(</p><p class="c">8K</p><div class="c">Text</div>)";
+    return html;
+}
+
+QStringList rowNames(SearchWrap& search)
+{
+    QStringList names;
+    for (int i = 0; i < search.results()->rowCount(); ++i) names << resultRole(search, i, "name").toString();
+    return names;
+}
+
+} // namespace
+
+TEST(qtmodelmanager, results_sort_by_size_and_by_fit_for_this_machine)
+{
+    FakeSession s;
+    s.ollama->onJson("GET", "/api/tags", R"({"models":[]})");
+    s.ollama->onJson("GET", "/search?q=&c=local", ollamaResult("a", "A") + ollamaResult("b", "B") + ollamaResult("c", "C")
+                                                   + ollamaResult("d", "D"));
+    s.ollama->onJson("GET", "/library/a/tags", tagsOf({{"a:12b", "12GB"}, {"a:3b", "3GB"}}));
+    s.ollama->onJson("GET", "/library/b/tags", tagsOf({{"b:5b", "5GB"}}));
+    s.ollama->onJson("GET", "/library/c/tags", tagsOf({{"c:70b", "40GB"}}));
+    // d has no tags page: its size stays unknown.
+    ModelManagerWrap manager;
+    Hardware gpu;                                          // 8 GiB VRAM, 16 GB RAM free
+    gpu.gpuName = "Test GPU";
+    gpu.vramBytes = 8192LL * 1024 * 1024;
+    gpu.ramAvailableBytes = 16'000'000'000LL;
+    manager.setHardware(gpu);
+    manager.setShowAll(true);
+    SearchWrap search;
+    search.setBaseUrl(s.ollama->url());
+    search.setManager(&manager);
+    search.search();
+    CHECK(QTest::qWaitFor([&] {
+        for (int i = 0; i < search.results()->rowCount(); ++i)
+            if (resultRole(search, i, "best").toString().isEmpty() || resultRole(search, i, "best").toString() == "sizing…")
+                return false;
+        return !search.loading() && search.results()->rowCount() == 4;
+    }, 5000));
+    CHECK((rowNames(search) == QStringList{"a", "b", "c", "d"}));   // relevance: the site's order
+    CHECK(resultRole(search, 0, "best") == "best: a:3b · 3.0 GB · Fits GPU");
+    CHECK(resultRole(search, 1, "best") == "best: b:5b · 5.0 GB · Fits GPU");
+    CHECK(resultRole(search, 2, "best") == "best: c:70b · 40.0 GB · Too big");
+    CHECK(resultRole(search, 3, "best") == "size unknown");
+    CHECK(s.ollama->requestsTo("/library/a/tags").size() == 1);   // read once, without opening it
+
+    search.setSortOrder(1);
+    CHECK((rowNames(search) == QStringList{"a", "b", "c", "d"}));   // smallest download: 3, 5, 40
+    search.setSortOrder(2);
+    CHECK((rowNames(search) == QStringList{"c", "b", "a", "d"}));
+    search.setSortOrder(3);
+    CHECK((rowNames(search) == QStringList{"b", "a", "c", "d"}));   // both fit the GPU: the larger first
+
+    search.toggle("a");                                    // an opened result's downloads follow the order
+    CHECK(variant(search, rowNames(search).indexOf("a"), 0)["name"] == "a:3b");
+    CHECK(variant(search, rowNames(search).indexOf("a"), 1)["name"] == "a:12b");
+    search.setSortOrder(2);
+    CHECK(variant(search, rowNames(search).indexOf("a"), 0)["name"] == "a:12b");
+    search.setSortOrder(3);
+
+    Hardware cpu;                                          // no GPU, 100 GB RAM free: everything runs on the CPU
+    cpu.ramAvailableBytes = 100'000'000'000LL;
+    manager.setHardware(cpu);
+    CHECK((rowNames(search) == QStringList{"c", "a", "b", "d"}));
+    CHECK(resultRole(search, 1, "best") == "best: a:12b · 12.0 GB · CPU only (slow)");
+    search.setSortOrder(0);
+    CHECK((rowNames(search) == QStringList{"a", "b", "c", "d"}));
+}
+
+TEST(qtmodelmanager, the_filter_does_not_search_before_the_tab_does)
+{
+    FakeSession s;
+    s.ollama->onJson("GET", "/api/tags", R"({"models":[]})");
+    ModelManagerWrap manager;
+    SearchWrap search;
+    search.setManager(&manager);
+    search.setBaseUrl(s.ollama->url());
+    search.setCensorship(2);
+    QTest::qWait(200);
+    CHECK(!search.loading() && s.ollama->requestsTo("/search?q=uncensored&c=local").isEmpty());
+    search.search();
+    CHECK(QTest::qWaitFor([&] { return !search.loading(); }, 3000));
+    CHECK(s.ollama->requestsTo("/search?q=uncensored&c=local").size() == 1);
+    CHECK(s.ollama->requestsTo("/search?q=abliterated&c=local").size() == 1);
+}
+
+TEST(qtmodelmanager, search_without_internet_says_so)
+{
+    FakeSession s;
+    s.ollama->onJson("GET", "/api/tags", R"({"models":[]})");
+    ModelManagerWrap manager;
+    SearchWrap search;
+    search.setManager(&manager);
+    search.setBaseUrl("http://127.0.0.1:1");
+    search.search();
+    CHECK(QTest::qWaitFor([&] { return !search.loading(); }, 5000));
+    CHECK(search.status().startsWith("Could not reach ollama.com") && search.status().endsWith("needs an internet connection."));
+    CHECK(search.results()->rowCount() == 0);
 }
 
 TEST(qtmodelmanager, install_reports_progress_and_success)

@@ -83,9 +83,6 @@ target_include_directories(appLLM-gui PRIVATE "${CMAKE_CURRENT_LIST_DIR}" ${WRAP
 target_compile_options(appLLM-gui PRIVATE -Wall -Wextra)
 target_link_libraries(appLLM-gui PRIVATE Qt6::Quick Qt6::Network Qt6::Concurrent llmbackend)
 
-# The recommended models (":/resources/catalogue.json").
-qt_add_resources(appLLM-gui catalogue PREFIX "/" FILES resources/catalogue.json)
-
 # The window icon (":/icons/icon.svg").
 qt_add_resources(appLLM-gui app_icon PREFIX "/icons" BASE "${CMAKE_CURRENT_LIST_DIR}/resources/icons"
                  FILES resources/icons/icon.svg)
@@ -114,7 +111,6 @@ if(TARGET Qt6::Test)
                                "${CMAKE_CURRENT_LIST_DIR}/tests/wrapper" ${WRAPPER_DIRS})
     target_compile_options(wrappertests PRIVATE -Wall -Wextra)
     target_link_libraries(wrappertests PRIVATE Qt6::Qml Qt6::Network Qt6::Concurrent Qt6::Test llmbackend)
-    qt_add_resources(wrappertests catalogue_tests PREFIX "/" FILES resources/catalogue.json)
     foreach(file ${WRAPPER_TEST_SOURCES})
         get_filename_component(stem "${file}" NAME_WE)
         string(REGEX REPLACE "_qtcheck$" "" suite "${stem}")

@@ -134,6 +134,70 @@ TEST(qtchat, stop_closes_the_stream_and_keeps_the_text)
     CHECK(QTest::qWaitFor([&] { return s.ollama->closedByClient == 1; }, 3000));
 }
 
+TEST(qtchat, leaving_a_chat_keeps_its_reply_running)
+{
+    FakeSession s;
+    serveDemo(s.ollama, R"(["completion"])");
+    FakeOllama::Response slow;
+    slow.lines = {
+        R"({"message":{"role":"assistant","content":"Hi"},"done":false})",
+        R"({"message":{"role":"assistant","content":" there"},"done":false})",
+        R"({"message":{"role":"assistant","content":" friend!"},"done":false})",
+        R"({"message":{"role":"assistant","content":""},"done":true,"done_reason":"stop"})",
+    };
+    slow.lineDelayMs = 300;
+    s.ollama->on("POST", "/api/chat", slow);
+    auto* session = AppSessionWrap::instance();
+    session->setCurrentModel("demo:4b");
+    ChatWrap chat;
+    const auto savedFile = [&](const QString& id) {
+        QFile file(s.dataFolder() + "/LLM-gui/chats/" + id + ".json");
+        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+    };
+
+    CHECK(chat.send("first"));
+    const QString firstId = session->currentChatId();
+    CHECK(QTest::qWaitFor([&] { return role(chat, 1, "content") == "Hi"; }, 3000));
+    chat.newChat();                                        // the reply goes on in the background
+    CHECK(!chat.busy() && chat.isNewChat() && chat.rowCount() == 0);
+    session->setCurrentChatId(firstId);                    // back while it still streams
+    CHECK(chat.busy() && chat.rowCount() == 2 && role(chat, 1, "replyState") == "streaming");
+    CHECK(QTest::qWaitFor([&] { return !chat.busy(); }, 5000));
+    CHECK(role(chat, 1, "content") == "Hi there friend!" && role(chat, 1, "replyState") == "finished");
+
+    CHECK(chat.send("second"));
+    CHECK(QTest::qWaitFor([&] { return chat.rowCount() == 4 && role(chat, 3, "content") == "Hi"; }, 3000));
+    chat.newChat();
+    CHECK(chat.send("another chat"));                      // a new chat can run beside it
+    CHECK(session->currentChatId() != firstId && chat.busy());
+    CHECK(QTest::qWaitFor([&] { return savedFile(firstId).count("Hi there friend!") == 2; }, 5000));
+    CHECK(!savedFile(firstId).contains("stopped"));
+    CHECK(QTest::qWaitFor([&] { return !chat.busy(); }, 5000));
+    CHECK(s.ollama->closedByClient == 0);
+}
+
+TEST(qtchat, a_deleted_chat_stops_its_background_reply)
+{
+    FakeSession s;
+    serveDemo(s.ollama, R"(["completion"])");
+    FakeOllama::Response held;
+    held.lines = {R"({"message":{"role":"assistant","content":"partial"},"done":false})"};
+    held.holdOpen = true;
+    s.ollama->on("POST", "/api/chat", held);
+    auto* session = AppSessionWrap::instance();
+    session->setCurrentModel("demo:4b");
+    ChatWrap chat;
+    ChatHistoryWrap history;
+    CHECK(chat.send("go"));
+    const QString id = session->currentChatId();
+    CHECK(QTest::qWaitFor([&] { return role(chat, 1, "content") == "partial"; }, 3000));
+    chat.newChat();
+    CHECK(history.rowCount() == 1);
+    history.remove(0);
+    CHECK(QTest::qWaitFor([&] { return s.ollama->closedByClient == 1; }, 3000));
+    CHECK(!QFile::exists(s.dataFolder() + "/LLM-gui/chats/" + id + ".json"));
+}
+
 TEST(qtchat, errors_and_slash_commands)
 {
     FakeSession s;

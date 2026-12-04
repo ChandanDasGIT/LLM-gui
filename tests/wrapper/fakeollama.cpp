@@ -62,7 +62,7 @@ void FakeOllama::serve(QTcpSocket* socket)
                 length = line.mid(colon + 1).trimmed().toLongLong();
         }
         if (buffer->size() - (headerEnd + 4) < length) return;
-        Request request{first.value(0), first.value(1), buffer->mid(headerEnd + 4, length)};
+        Request request{first.value(0), first.value(1), buffer->mid(headerEnd + 4, length), buffer->left(headerEnd)};
         *answered = true;
         requests << request;
         respond(socket, request);
@@ -81,7 +81,7 @@ void FakeOllama::respond(QTcpSocket* socket, const Request& request)
     }
 
     QByteArray head = "HTTP/1.1 " + QByteArray::number(response.status) + " Fake\r\n"
-                      "Content-Type: application/json\r\nConnection: close\r\n";
+                      "Content-Type: application/json\r\nConnection: close\r\n" + response.headers;
     if (request.method == "HEAD") {
         socket->write(head + "Content-Length: 0\r\n\r\n");
         socket->disconnectFromHost();

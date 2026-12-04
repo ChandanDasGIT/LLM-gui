@@ -10,6 +10,7 @@
 
 // A stand-in for Ollama on 127.0.0.1 and a free port, so wrapper tests never reach the real
 // server. Each route answers with a fixed body, or with streamed lines (one JSON per line).
+// It also stands in for ollama.com and Hugging Face in the search tests.
 class FakeOllama : public QObject {
     Q_OBJECT
 
@@ -20,11 +21,13 @@ public:
         QList<QByteArray> lines;       // streamed, each followed by "\n"
         int lineDelayMs = 5;
         bool holdOpen = false;         // after the lines, keep the connection open until the client closes it
+        QByteArray headers;            // extra header lines, each ending in "\r\n"
     };
     struct Request {
         QByteArray method;
         QByteArray path;
         QByteArray body;
+        QByteArray headers;            // all header lines, as sent
     };
 
     explicit FakeOllama(QObject* parent = nullptr);

@@ -73,12 +73,8 @@ void ModelListModel::setRows(std::vector<Row> rows)
 // ---------------------------------------------------------------- set-up and lists
 
 ModelManagerWrap::ModelManagerWrap(QObject* parent)
-    : QObject(parent), client_(new OllamaClientWrap(this)), recommended_(this), installed_(this)
+    : QObject(parent), client_(new OllamaClientWrap(this)), installed_(this)
 {
-    std::string error;
-    if (auto c = catalogue::parse(view(readText(QStringLiteral(":/resources/catalogue.json")).toUtf8()), &error)) catalogue_ = *c;
-    else setMessage(QStringLiteral("The recommended list could not be read: %1").arg(QString::fromStdString(error)));
-
     auto* session = AppSessionWrap::instance();
     connect(session, &AppSessionWrap::modelsChanged, this, &ModelManagerWrap::refresh);
     connect(session, &AppSessionWrap::currentModelChanged, this, &ModelManagerWrap::refresh);
@@ -86,7 +82,6 @@ ModelManagerWrap::ModelManagerWrap(QObject* parent)
         if (AppSessionWrap::instance()->connection() == AppSessionWrap::Connected) refresh();
     });
     probeHardware();
-    rebuildRecommended();
     refresh();
 }
 
@@ -96,6 +91,25 @@ ModelManagerWrap::~ModelManagerWrap()
     hashing_.waitForFinished();
     if (pullReply_) pullReply_->abort();
     if (importReply_) importReply_->abort();
+    stopProbe();
+}
+
+void ModelManagerWrap::stopProbe()
+{
+    for (QProcess* smi : findChildren<QProcess*>()) {   // nvidia-smi still running
+        smi->disconnect(this);
+        smi->kill();
+        smi->waitForFinished(1000);
+        smi->deleteLater();
+    }
+}
+
+void ModelManagerWrap::setHardware(const Hardware& hardware)
+{
+    stopProbe();
+    hardware_ = hardware;
+    hardwareKnown_ = true;
+    emit hardwareChanged();
 }
 
 void ModelManagerWrap::probeHardware()
@@ -119,7 +133,6 @@ void ModelManagerWrap::probeHardware()
         }
         smi->deleteLater();
         emit hardwareChanged();
-        rebuildRecommended();
     });
     connect(smi, &QProcess::errorOccurred, this, [smi](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart) smi->deleteLater();   // no NVIDIA driver tools
@@ -133,56 +146,20 @@ QString ModelManagerWrap::hardwareText() const
     return QString::fromStdString(hardwareprobe::summary(hardware_));
 }
 
-QStringList ModelManagerWrap::categories() const
-{
-    QStringList out;
-    for (const auto& c : catalogue_.categories) out << QString::fromStdString(c);
-    return out;
-}
-
-void ModelManagerWrap::setCategory(const QString& category)
-{
-    if (category == category_) return;
-    category_ = category;
-    emit filterChanged();
-    rebuildRecommended();
-}
-
 void ModelManagerWrap::setShowAll(bool showAll)
 {
     if (showAll == showAll_) return;
     showAll_ = showAll;
     emit filterChanged();
-    rebuildRecommended();
 }
 
-QString ModelManagerWrap::snapshotText() const
+bool ModelManagerWrap::isInstalled(const QString& name) const
 {
-    return QStringLiteral("Fit is an estimate from download size and memory, not a speed promise. List from ollama.com, %1.")
-        .arg(QString::fromStdString(catalogue_.snapshotDate));
-}
-
-void ModelManagerWrap::rebuildRecommended()
-{
-    const QString current = AppSessionWrap::instance()->currentModel();
-    std::vector<ModelListModel::Row> rows;
-    for (const auto& e : catalogue::filter(catalogue_, category_.toStdString(), hardware_, showAll_)) {
-        ModelListModel::Row row;
-        row.name = QString::fromStdString(e.tag);
-        row.note = QString::fromStdString(e.note);
-        row.details = QString::fromStdString(e.sizeText) + QStringLiteral(" · licence: ")
-                      + (e.licence.empty() ? QStringLiteral("not shown") : QString::fromStdString(e.licence));
-        const auto fit = catalogue::rateFit(e.sizeBytes, hardware_);
-        row.badge = QString::fromStdString(catalogue::fitText(fit));
-        row.badgeLevel = fit == catalogue::Fit::FitsGpu ? 0 : fit == catalogue::Fit::TooBig ? 2 : 1;
-        for (const auto& m : installedModels_) {
-            const QString name = QString::fromStdString(m.name);
-            if (name == row.name || name == row.name + QStringLiteral(":latest")) row.installed = true;
-        }
-        row.current = row.name == current;
-        rows.push_back(std::move(row));
+    for (const auto& m : installedModels_) {
+        const QString installed = QString::fromStdString(m.name);
+        if (installed == name || installed == name + QStringLiteral(":latest")) return true;
     }
-    recommended_.setRows(std::move(rows));
+    return false;
 }
 
 void ModelManagerWrap::refresh()
@@ -213,13 +190,12 @@ void ModelManagerWrap::refresh()
         }
         installed_.setRows(std::move(rows));
         installedSummary_ = installedModels_.empty()
-                                ? QStringLiteral("No models installed yet. Pick one under Recommended.")
+                                ? QStringLiteral("No models installed yet. Search under Ollama or Hugging Face.")
                                 : QStringLiteral("%1 model%2 · %3 on disk")
                                       .arg(installedModels_.size())
                                       .arg(installedModels_.size() == 1 ? "" : "s")
                                       .arg(gigabytes(total));
         emit installedChanged();
-        rebuildRecommended();
     }, 5000);
 }
 

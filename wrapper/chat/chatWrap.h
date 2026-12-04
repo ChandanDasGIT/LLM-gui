@@ -11,6 +11,7 @@
 #include <QtQml/qqmlregistration.h>
 
 #include <functional>
+#include <map>
 
 class OllamaClientWrap;
 class QNetworkReply;
@@ -18,6 +19,8 @@ class QNetworkReply;
 // The chat for QML: the open chat's transcript as a list model (one row per message), the
 // installed models and the characters for the pickers, and the prompt actions. Replies stream
 // from Ollama's /api/chat. A chat is saved (backend chatstore) once its first prompt is sent.
+// Leaving a chat while its reply streams keeps the reply running; it is saved when it ends, and
+// reopening the chat meanwhile shows it streaming again.
 class ChatWrap : public QAbstractListModel {
     Q_OBJECT
     QML_ELEMENT
@@ -87,8 +90,14 @@ private:
     void startEmptyChat();
     void runCommand(const SlashCommand& command);
     void startReply();
-    void onChatLine(const std::string& line);
-    void endReply(const QString& error);
+    // A reply is known by its chat and its number, so a late signal of an ended reply is ignored.
+    Conversation* replyConversation(const QString& chatId, int serial);
+    void onChatLine(const QString& chatId, int serial, const std::string& line);
+    void endReply(const QString& chatId, int serial, const QString& error);
+    void endBackgroundReply(const QString& chatId, const QString& error);
+    void parkReply();
+    void dropDeletedBackgroundReplies();
+    ChatRecord currentRecord() const;
     void lastRowChanged();
     void appendRow(const std::function<void()>& add);
     void addNotice(const QString& text);
@@ -105,10 +114,21 @@ private:
     OllamaClientWrap* client_ = nullptr;
     QPointer<QNetworkReply> reply_;
     std::size_t replyRow_ = 0;
+    int replySerial_ = 0;
+    int lastSerial_ = 0;
     QStringList pendingPaths_;
     bool vision_ = false;
     bool thinking_ = false;
     QString capabilitiesModel_;
     QVariantList models_;
     QVariantList characters_;
+
+    struct BackgroundReply {
+        Conversation conversation;
+        ChatRecord record;             // the chat's settings when it was left
+        QPointer<QNetworkReply> reply;
+        std::size_t row = 0;
+        int serial = 0;
+    };
+    std::map<QString, BackgroundReply> background_;   // by chat id
 };

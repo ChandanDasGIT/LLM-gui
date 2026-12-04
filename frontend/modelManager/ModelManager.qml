@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 
-// The model manager overlay: Recommended, Installed and Manual tabs, with the running install
+// The model manager overlay: Ollama and Hugging Face search, Installed and Manual tabs, with the running install
 // and the last message at the bottom. Esc or × closes it.
 Popup {
     id: root
@@ -50,7 +50,7 @@ Popup {
             property int current: 0
             spacing: Theme.spaceLg
             Repeater {
-                model: ["Recommended", "Installed", "Manual"]
+                model: ["Ollama", "Hugging Face", "Installed", "Manual"]
                 Item {
                     id: tab
                     required property string modelData
@@ -83,7 +83,8 @@ Popup {
             Layout.fillWidth: true
             Layout.fillHeight: true
             currentIndex: tabs.current
-            RecommendedTab { manager: manager }
+            SearchTab { manager: manager; source: "ollama"; placeholder: "search ollama.com  (empty: most popular)" }
+            SearchTab { manager: manager; source: "huggingface"; placeholder: "search Hugging Face GGUF models  (empty: most downloaded)" }
             InstalledTab { manager: manager }
             ManualTab { manager: manager }
         }

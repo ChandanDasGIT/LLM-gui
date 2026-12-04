@@ -1,6 +1,5 @@
 #pragma once
 
-#include "modelManager/catalogue.h"
 #include "modelManager/hardwareprobe.h"
 #include "common/ollamaapi.h"
 
@@ -19,7 +18,7 @@
 class OllamaClientWrap;
 class QNetworkReply;
 
-// The rows of the Recommended and Installed tabs.
+// The rows of the Installed tab.
 class ModelListModel : public QAbstractListModel {
     Q_OBJECT
     QML_ANONYMOUS
@@ -47,18 +46,14 @@ private:
     std::vector<Row> rows_;
 };
 
-// The model manager for QML: what this machine has, the recommended models with their fit,
-// the installed ones, installing (with progress and cancel), removing, using, and importing a
-// local .gguf file (hash, upload, create).
+// The model manager for QML: what this machine has, the installed models, installing (with
+// progress and cancel), removing, using, and importing a local .gguf file (hash, upload, create).
+// The search tabs (search/searchWrap) read the hardware, "show all" and the installed list here.
 class ModelManagerWrap : public QObject {
     Q_OBJECT
     QML_ELEMENT
     Q_PROPERTY(QString hardwareText READ hardwareText NOTIFY hardwareChanged)
-    Q_PROPERTY(QStringList categories READ categories CONSTANT)
-    Q_PROPERTY(QString category READ category WRITE setCategory NOTIFY filterChanged)
     Q_PROPERTY(bool showAll READ showAll WRITE setShowAll NOTIFY filterChanged)
-    Q_PROPERTY(QString snapshotText READ snapshotText CONSTANT)
-    Q_PROPERTY(ModelListModel* recommended READ recommended CONSTANT)
     Q_PROPERTY(ModelListModel* installed READ installed CONSTANT)
     Q_PROPERTY(QString installedSummary READ installedSummary NOTIFY installedChanged)
     Q_PROPERTY(QString installingName READ installingName NOTIFY installChanged)
@@ -75,13 +70,13 @@ public:
     ~ModelManagerWrap() override;
 
     QString hardwareText() const;
-    QStringList categories() const;
-    QString category() const { return category_; }
-    void setCategory(const QString& category);
+    const Hardware& hardware() const { return hardware_; }
     bool showAll() const { return showAll_; }
     void setShowAll(bool showAll);
-    QString snapshotText() const;
-    ModelListModel* recommended() { return &recommended_; }
+    // Also true for "name" when Ollama lists "name:latest".
+    bool isInstalled(const QString& name) const;
+    // Replaces the scanned hardware; only tests use it.
+    void setHardware(const Hardware& hardware);
     ModelListModel* installed() { return &installed_; }
     QString installedSummary() const { return installedSummary_; }
     QString installingName() const { return installingName_; }
@@ -112,7 +107,7 @@ signals:
 
 private:
     void probeHardware();
-    void rebuildRecommended();
+    void stopProbe();
     void setMessage(const QString& text);
     void setInstall(const QString& name, double progress, const QString& text);
     void setImport(bool running, double progress, const QString& text);
@@ -121,12 +116,9 @@ private:
     void createModel(const QString& name, const QString& digest);
 
     OllamaClientWrap* client_ = nullptr;
-    Catalogue catalogue_;
     Hardware hardware_;
     bool hardwareKnown_ = false;
-    QString category_ = QStringLiteral("General");
     bool showAll_ = false;
-    ModelListModel recommended_;
     ModelListModel installed_;
     std::vector<ollama::InstalledModel> installedModels_;
     QString installedSummary_;
