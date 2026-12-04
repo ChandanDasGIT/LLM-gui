@@ -132,9 +132,10 @@ std::string decodeEntities(std::string_view text)
     return out;
 }
 
-std::string searchPath(std::string_view query, int page)
+std::string searchPath(std::string_view query, int page, const std::vector<std::string>& capabilities)
 {
     std::string path = "/search?q=" + percentEncode(query) + "&c=local";
+    for (const auto& c : capabilities) path += "&c=" + percentEncode(c);
     if (page > 1) path += "&page=" + std::to_string(page);
     return path;
 }

@@ -273,6 +273,102 @@ TEST(qtmodelmanager, results_sort_by_size_and_by_fit_for_this_machine)
     CHECK((rowNames(search) == QStringList{"a", "b", "c", "d"}));
 }
 
+namespace {
+
+QByteArray ollamaResultWith(const QByteArray& name, const QByteArray& description, const QByteArray& capability)
+{
+    return R"(<li><a href="/library/)" + name + R"(" class="group grid"><h2><span >)" + name + R"(</span></h2><p class="d">)"
+           + description + R"(</p><span  class="cap">)" + capability + R"(</span></a></li>)";
+}
+
+bool waitDone(SearchWrap& search)
+{
+    return QTest::qWaitFor([&] { return !search.loading(); }, 5000);
+}
+
+} // namespace
+
+TEST(qtmodelmanager, categories_use_site_filters_or_words)
+{
+    FakeSession s;
+    s.ollama->onJson("GET", "/api/tags", R"({"models":[]})");
+    s.ollama->onJson("GET", "/search?q=&c=local", ollamaResultWith("qwen3", "Chat model", "tools")
+                                                   + ollamaResultWith("nomic-embed-text", "Embeddings", "embedding"));
+    s.ollama->onJson("GET", "/search?q=&c=local&c=vision", ollamaResultWith("qwen3-vl", "Sees images", "vision"));
+    s.ollama->onJson("GET", "/search?q=&c=local&c=thinking", ollamaResultWith("deepseek-r1", "Reasoning", "thinking"));
+    s.ollama->onJson("GET", "/search?q=coder&c=local", ollamaResult("qwen3-coder", "For code") + ollamaResult("llama3", "Chat"));
+    s.ollama->onJson("GET", "/search?q=code&c=local", ollamaResult("codellama", "Meta's") + ollamaResult("qwen3-coder", "For code"));
+    s.ollama->onJson("GET", "/library/qwen3/tags", tagsOf({{"qwen3:8b", "5GB"}}));
+    s.ollama->onJson("GET", "/library/nomic-embed-text/tags", tagsOf({{"nomic-embed-text:latest", "300MB"}}));
+    ModelManagerWrap manager;
+    Hardware gpu;
+    gpu.gpuName = "Test GPU";
+    gpu.vramBytes = 8192LL * 1024 * 1024;
+    gpu.ramAvailableBytes = 16'000'000'000LL;
+    manager.setHardware(gpu);
+    SearchWrap search;
+    search.setBaseUrl(s.ollama->url());
+    search.setManager(&manager);
+    CHECK(search.categories().size() == 7);
+    CHECK(search.categories()[2].toMap()["name"] == "Coding?" && search.categories()[3].toMap()["name"] == "Reasoning");
+    search.search();
+    CHECK(waitDone(search) && search.results()->rowCount() == 2);
+
+    search.setCategory(1);                                 // General: everything but embedding models
+    CHECK(waitDone(search) && (rowNames(search) == QStringList{"qwen3"}));
+    search.setCategory(5);                                 // Vision: the site's filter
+    CHECK(waitDone(search) && (rowNames(search) == QStringList{"qwen3-vl"}));
+    search.setCategory(3);
+    CHECK(waitDone(search) && (rowNames(search) == QStringList{"deepseek-r1"}));
+    search.setCategory(2);                                 // Coding?: a search per word, merged; "llama3" lacks the words
+    CHECK(waitDone(search) && (rowNames(search) == QStringList{"qwen3-coder", "codellama"}));
+
+    search.setCensorship(2);                               // with uncensored: every pair of words
+    CHECK(waitDone(search));
+    for (const char* path : {"/search?q=coder%20uncensored&c=local", "/search?q=coder%20abliterated&c=local",
+                             "/search?q=code%20uncensored&c=local", "/search?q=code%20abliterated&c=local"})
+        CHECK(s.ollama->requestsTo(path).size() == 1);
+    search.setCensorship(0);
+    CHECK(waitDone(search));
+
+    search.setCategory(6);                                 // Fits my GPU: searches like All, then needs the sizes
+    CHECK(waitDone(search));
+    CHECK(QTest::qWaitFor([&] { return rowNames(search) == QStringList{"qwen3", "nomic-embed-text"}; }, 5000));
+    CHECK(search.status().isEmpty());
+    const int plain = s.ollama->requestsTo("/search?q=&c=local").size();
+    search.setCategory(0);
+    search.setCategory(6);                                 // All <-> Fits my GPU: no new search
+    CHECK(s.ollama->requestsTo("/search?q=&c=local").size() == plain && search.results()->rowCount() == 2);
+    Hardware cpu;
+    cpu.ramAvailableBytes = 64'000'000'000LL;
+    manager.setHardware(cpu);
+    CHECK(search.results()->rowCount() == 0 && search.status().startsWith("No graphics card was found"));
+    search.setCategory(0);
+    CHECK(search.results()->rowCount() == 2 && search.status().isEmpty());
+}
+
+TEST(qtmodelmanager, hugging_face_categories)
+{
+    FakeSession s;
+    s.ollama->onJson("GET", "/api/tags", R"({"models":[]})");
+    const QByteArray base = "/api/models?filter=gguf&sort=downloads&limit=20"
+                            "&expand[]=downloads&expand[]=likes&expand[]=tags&expand[]=gated&expand[]=pipeline_tag";
+    s.ollama->onJson("GET", base + "&pipeline_tag=image-text-to-text", R"([{"id":"a/VL-GGUF","tags":[]}])");
+    s.ollama->onJson("GET", base + "&search=reasoning", R"([{"id":"a/R1-Reasoning-GGUF","tags":[]},{"id":"b/Plain-GGUF","tags":[]}])");
+    s.ollama->onJson("GET", base + "&search=thinking", R"([{"id":"c/Model-GGUF","tags":["thinking"]}])");
+    ModelManagerWrap manager;
+    SearchWrap search;
+    search.setSource("huggingface");
+    search.setBaseUrl(s.ollama->url());
+    search.setManager(&manager);
+    CHECK(search.categories()[3].toMap()["name"] == "Reasoning?" && search.categories()[5].toMap()["name"] == "Vision");
+    search.setCategory(5);
+    search.search();
+    CHECK(waitDone(search) && (rowNames(search) == QStringList{"a/VL-GGUF"}));
+    search.setCategory(3);                                 // words, checked against the name and the tags
+    CHECK(waitDone(search) && (rowNames(search) == QStringList{"a/R1-Reasoning-GGUF", "c/Model-GGUF"}));
+}
+
 TEST(qtmodelmanager, the_filter_does_not_search_before_the_tab_does)
 {
     FakeSession s;

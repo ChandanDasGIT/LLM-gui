@@ -105,6 +105,7 @@ TEST(ollamalibrary, paths_and_text)
 {
     CHECK(ollamalibrary::searchPath("dolphin mistral", 1) == "/search?q=dolphin%20mistral&c=local");
     CHECK(ollamalibrary::searchPath("", 3) == "/search?q=&c=local&page=3");
+    CHECK(ollamalibrary::searchPath("qwen", 2, {"vision", "thinking"}) == "/search?q=qwen&c=local&c=vision&c=thinking&page=2");
     CHECK(ollamalibrary::tagsPath("qwen3") == "/library/qwen3/tags");
     CHECK(ollamalibrary::tagsPath("user/model") == "/user/model/tags");
     CHECK(ollamalibrary::percentEncode("a&b=c/é") == "a%26b%3Dc%2F%C3%A9");

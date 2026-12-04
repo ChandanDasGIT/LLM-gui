@@ -5,7 +5,7 @@ import QtQuick.Controls.Basic
 import QtQuick.Layouts
 
 // A model search tab (ollama.com or Hugging Face): the hardware line, the search box with the
-// censorship filter and the sort, then the results; a result opens to its variants with fit and Install.
+// censorship filter and the sort, the category chips, then the results; a result opens to its variants with fit and Install.
 ColumnLayout {
     id: root
     required property ModelManagerWrap manager
@@ -101,6 +101,38 @@ ColumnLayout {
             text: "Search"
             accent: true
             onClicked: search.search()
+        }
+    }
+
+    Flow {
+        Layout.fillWidth: true
+        spacing: Theme.spaceSm
+        Repeater {
+            model: search.categories
+            Rectangle {
+                id: chip
+                required property var modelData
+                required property int index
+                readonly property bool selected: search.category === index
+                implicitWidth: chipText.implicitWidth + 2 * Theme.spaceMd
+                implicitHeight: 24
+                radius: 12
+                color: selected ? Theme.accentBg : chipHover.hovered ? Theme.controlBgHover : Theme.controlBg
+                border.color: selected ? Theme.accent : Theme.controlBorder
+                ToolTip.visible: chipHover.hovered
+                ToolTip.text: chip.modelData.tip
+                ToolTip.delay: 450
+                Text {
+                    id: chipText
+                    anchors.centerIn: parent
+                    text: chip.modelData.name
+                    color: chip.selected ? Theme.accent : Theme.text
+                    font.family: Theme.monospaceFontFamily
+                    font.pixelSize: Theme.smallSize
+                }
+                HoverHandler { id: chipHover; cursorShape: Qt.PointingHandCursor }
+                TapHandler { onTapped: search.category = chip.index }
+            }
         }
     }
 

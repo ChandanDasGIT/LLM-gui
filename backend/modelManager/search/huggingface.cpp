@@ -46,10 +46,11 @@ std::string_view withoutPart(std::string_view stem, bool* split)
 
 } // namespace
 
-std::string searchPath(std::string_view query)
+std::string searchPath(std::string_view query, std::string_view pipeline)
 {
     std::string path = "/api/models?filter=gguf&sort=downloads&limit=20"
                        "&expand[]=downloads&expand[]=likes&expand[]=tags&expand[]=gated&expand[]=pipeline_tag";
+    if (!pipeline.empty()) path += "&pipeline_tag=" + ollamalibrary::percentEncode(pipeline);
     if (!query.empty()) path += "&search=" + ollamalibrary::percentEncode(query);
     return path;
 }

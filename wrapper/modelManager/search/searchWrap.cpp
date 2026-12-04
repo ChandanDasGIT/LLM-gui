@@ -155,6 +155,35 @@ void SearchWrap::setCensorship(int censorship)
     else rebuild();
 }
 
+modelfit::CategorySearch SearchWrap::categorySearch(int category) const
+{
+    return modelfit::categorySearch(modelfit::Category(category), isOllama());
+}
+
+int SearchWrap::searchedAs(int category)
+{
+    return category == int(modelfit::Category::FitsGpu) ? int(modelfit::Category::All) : category;
+}
+
+QVariantList SearchWrap::categories() const
+{
+    QVariantList out;
+    for (int i = 0; i < modelfit::categoryCount; ++i) {
+        const auto c = categorySearch(i);
+        out << QVariantMap{{"name", qs(c.name)}, {"tip", qs(c.tip)}};
+    }
+    return out;
+}
+
+void SearchWrap::setCategory(int category)
+{
+    if (category == category_ || category < 0 || category >= modelfit::categoryCount) return;
+    category_ = category;
+    emit categoryChanged();
+    if (searched_ && searchedAs(category_) != searchedCategory_) search();
+    else rebuild();
+}
+
 void SearchWrap::setSortOrder(int order)
 {
     if (order == sortOrder_ || order < 0 || order > int(modelfit::SortOrder::BestFit)) return;
@@ -193,6 +222,7 @@ QNetworkReply* SearchWrap::get(const QString& path, bool fragment, const std::fu
 
 void SearchWrap::setState(bool loading, const QString& status)
 {
+    filterStatus_ = false;
     loading_ = loading;
     status_ = status;
     emit stateChanged();
@@ -212,13 +242,19 @@ void SearchWrap::search()
     searched_ = true;
     items_.clear();
     streams_.clear();
+    searchedCategory_ = searchedAs(category_);
+    // One search for each category word and uncensored word together.
     const std::string query = query_.toStdString();
-    std::vector<std::string> words{""};
-    if (censorship_ == 2) words = modelfit::uncensoredSearchWords();
-    for (const auto& word : words) {
-        Stream stream;
-        stream.query = qs(modelfit::withWord(query, word));
-        streams_.push_back(std::move(stream));
+    std::vector<std::string> categoryWords = categorySearch(searchedCategory_).words;
+    if (categoryWords.empty()) categoryWords = {""};
+    std::vector<std::string> uncensoredWords{""};
+    if (censorship_ == 2) uncensoredWords = modelfit::uncensoredSearchWords();
+    for (const auto& categoryWord : categoryWords) {
+        for (const auto& uncensoredWord : uncensoredWords) {
+            Stream stream;
+            stream.query = qs(modelfit::withWord(modelfit::withWord(query, categoryWord), uncensoredWord));
+            streams_.push_back(std::move(stream));
+        }
     }
     hasMore_ = false;
     rebuild();
@@ -236,6 +272,7 @@ void SearchWrap::fetchPage()
     pageReplies_.clear();
     pending_ = 0;
     const int generation = generation_;
+    const auto category = categorySearch(searchedCategory_);
     for (std::size_t i = 0; i < streams_.size(); ++i) {
         Stream& stream = streams_[i];
         stream.running = stream.hasMore;
@@ -244,10 +281,12 @@ void SearchWrap::fetchPage()
         QString path;
         bool fragment = false;
         if (isOllama()) {
-            path = qs(ollamalibrary::searchPath(stream.query.toStdString(), stream.page + 1));
+            path = qs(ollamalibrary::searchPath(stream.query.toStdString(), stream.page + 1, category.ollamaCapabilities));
             fragment = stream.page > 0;
         } else {
-            path = stream.nextPath.isEmpty() ? qs(huggingface::searchPath(stream.query.toStdString())) : stream.nextPath;
+            path = stream.nextPath.isEmpty()
+                       ? qs(huggingface::searchPath(stream.query.toStdString(), category.huggingFacePipeline))
+                       : stream.nextPath;
         }
         ++pending_;
         pageReplies_ << get(path, fragment, [this, generation, i](const Reply& r) {
@@ -259,6 +298,7 @@ void SearchWrap::fetchPage()
 
 void SearchWrap::onPage(std::size_t index, const Reply& r)
 {
+    const auto category = categorySearch(searchedCategory_);
     Stream& stream = streams_[index];
     stream.running = false;
     if (!r.ok) {
@@ -281,6 +321,10 @@ void SearchWrap::onPage(std::size_t index, const Reply& r)
             if (!m.capabilities.empty()) details << joined(m.capabilities, QStringLiteral(", "));
             item.details = details.join(QStringLiteral(" · "));
             item.uncensored = modelfit::looksUncensored(m.name + " " + m.description);
+            item.inCategory = modelfit::containsAnyWord(m.name + " " + m.description, category.words);
+            if (category.ollamaSkipEmbedding)
+                for (const auto& capability : m.capabilities)
+                    if (capability == "embedding") item.inCategory = false;
             stream.batch.push_back(std::move(item));
         }
     } else {
@@ -305,6 +349,7 @@ void SearchWrap::onPage(std::size_t index, const Reply& r)
             std::string words = repo.id;
             for (const auto& tag : repo.tags) words += " " + tag;
             item.uncensored = modelfit::looksUncensored(words);
+            item.inCategory = modelfit::containsAnyWord(words, category.words);
             item.gated = repo.gated;
             stream.batch.push_back(std::move(item));
         }
@@ -433,11 +478,15 @@ void SearchWrap::rebuild()
     const Hardware hardware = manager_ ? manager_->hardware() : Hardware{};
     const QString current = AppSessionWrap::instance()->currentModel();
     const auto order = modelfit::SortOrder(sortOrder_);
+    const bool byFit = categorySearch(category_).byFit;
+    const bool noGpu = hardware.gpuName.empty() || hardware.vramBytes <= 0;
     std::vector<SearchResultModel::Row> rows;
     std::vector<modelfit::Best> bests;
     int hidden = 0;
+    bool sizing = false;
     for (const auto& item : items_) {
-        if (!modelfit::passes(filter, item.uncensored)) {
+        sizing = sizing || item.loading || !item.attempted;
+        if (!modelfit::passes(filter, item.uncensored) || !item.inCategory) {
             ++hidden;
             continue;
         }
@@ -458,6 +507,10 @@ void SearchWrap::rebuild()
             installableSizes.push_back(item.variants[i].sizeBytes);
         }
         const auto best = modelfit::bestOf(installableSizes, hardware);
+        if (byFit && !(best.known && best.fit == modelfit::Fit::FitsGpu)) {
+            ++hidden;
+            continue;
+        }
         bests.push_back(best);
         if (item.loading) row.best = QStringLiteral("sizing…");
         else if (!item.loaded) row.best = item.attempted ? QStringLiteral("size unknown") : QString();
@@ -502,10 +555,20 @@ void SearchWrap::rebuild()
     std::vector<SearchResultModel::Row> sorted;
     for (std::size_t i : modelfit::sortResults(bests, order)) sorted.push_back(std::move(rows[i]));
     results_.setRows(std::move(sorted));
-    if (!loading_ && !items_.empty() && hidden == int(items_.size()))
-        setState(false, QStringLiteral("None of the %1 results loaded so far match the filter.%2")
-                            .arg(items_.size())
-                            .arg(hasMore_ ? QStringLiteral(" Load more, or change the filter.") : QString()));
-    else if (!loading_ && status_.startsWith(QStringLiteral("None of the")))
+
+    QString note;
+    if (byFit && noGpu && !items_.empty())
+        note = QStringLiteral("No graphics card was found on this machine, so no download fits a GPU.");
+    else if (!items_.empty() && hidden == int(items_.size()))
+        note = byFit && sizing ? QStringLiteral("Reading download sizes…")
+                               : QStringLiteral("None of the %1 results loaded so far match the filter.%2")
+                                     .arg(items_.size())
+                                     .arg(hasMore_ ? QStringLiteral(" Load more, or change the filter.") : QString());
+    if (loading_) return;
+    if (!note.isEmpty()) {
+        if (note != status_) setState(false, note);
+        filterStatus_ = true;
+    } else if (filterStatus_) {
         setState(false, QString());
+    }
 }

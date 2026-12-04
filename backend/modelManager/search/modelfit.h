@@ -34,6 +34,24 @@ std::string withWord(std::string_view query, std::string_view word);
 enum class Censorship { All, Censored, Uncensored };
 bool passes(Censorship filter, bool uncensored);
 
+enum class Category { All, General, Coding, Reasoning, Writing, Vision, FitsGpu };
+constexpr int categoryCount = 7;
+
+// How a category is searched on one site. A site filter is the site's own data; words are a guess:
+// each is added to the search (one search per word) and a result must contain one of them.
+struct CategorySearch {
+    std::string name;                       // as shown; a guess ends in "?"
+    std::string tip;
+    std::vector<std::string> words;
+    std::vector<std::string> ollamaCapabilities;   // ollama.com "c=" filters
+    bool ollamaSkipEmbedding = false;              // leave out models whose capabilities include "embedding"
+    std::string huggingFacePipeline;               // Hugging Face "pipeline_tag="
+    bool byFit = false;                            // results with a download that fits the GPU
+};
+CategorySearch categorySearch(Category category, bool ollama);
+// True when `text` contains one of the words (any case), or there are none.
+bool containsAnyWord(std::string_view text, const std::vector<std::string>& words);
+
 // 0 fits the GPU, 1 runs partly or only on the CPU, 2 too big.
 int fitRank(Fit fit);
 

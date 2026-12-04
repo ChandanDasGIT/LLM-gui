@@ -1,5 +1,7 @@
 #pragma once
 
+#include "modelManager/search/modelfit.h"
+
 #include <QAbstractListModel>
 #include <QNetworkAccessManager>
 #include <QPointer>
@@ -57,6 +59,8 @@ class SearchWrap : public QObject {
     Q_PROPERTY(QString query READ query WRITE setQuery NOTIFY queryChanged)
     Q_PROPERTY(int censorship READ censorship WRITE setCensorship NOTIFY censorshipChanged)   // 0 all, 1 censored, 2 uncensored
     Q_PROPERTY(int sortOrder READ sortOrder WRITE setSortOrder NOTIFY sortOrderChanged)       // modelfit::SortOrder
+    Q_PROPERTY(int category READ category WRITE setCategory NOTIFY categoryChanged)           // modelfit::Category
+    Q_PROPERTY(QVariantList categories READ categories NOTIFY sourceChanged)                  // name, tip
     Q_PROPERTY(SearchResultModel* results READ results CONSTANT)
     Q_PROPERTY(bool loading READ loading NOTIFY stateChanged)
     Q_PROPERTY(bool hasMore READ hasMore NOTIFY stateChanged)
@@ -76,6 +80,9 @@ public:
     void setCensorship(int censorship);
     int sortOrder() const { return sortOrder_; }
     void setSortOrder(int order);
+    int category() const { return category_; }
+    void setCategory(int category);
+    QVariantList categories() const;
     SearchResultModel* results() { return &results_; }
     bool loading() const { return loading_; }
     bool hasMore() const { return hasMore_; }
@@ -85,7 +92,7 @@ public:
     void setBaseUrl(const QString& url) { baseUrl_ = url; }
 
     // A new search for the query (the most popular models when it is empty). Switching the filter
-    // to or from "uncensored" searches again.
+    // to or from "uncensored", or to a category that is searched differently, searches again.
     Q_INVOKABLE void search();
     Q_INVOKABLE void more();
     // Opens or closes the result of that name.
@@ -97,6 +104,7 @@ signals:
     void queryChanged();
     void censorshipChanged();
     void sortOrderChanged();
+    void categoryChanged();
     void stateChanged();
 
 private:
@@ -112,6 +120,7 @@ private:
         QString description;
         QString details;
         bool uncensored = false;
+        bool inCategory = true;        // passes the word or embedding check of the searched category
         bool gated = false;
         bool expanded = false;
         bool loading = false;
@@ -128,6 +137,9 @@ private:
     };
 
     bool isOllama() const { return source_ != QStringLiteral("huggingface"); }
+    modelfit::CategorySearch categorySearch(int category) const;
+    // The category as it is searched: "Fits my GPU" searches like "All".
+    static int searchedAs(int category);
     QString siteName() const;
     QNetworkReply* get(const QString& path, bool fragment, const std::function<void(const Reply&)>& done);
     struct Stream {                    // one site search: the query, or the query plus one word
@@ -154,6 +166,9 @@ private:
     QString query_;
     int censorship_ = 0;
     int sortOrder_ = 0;
+    int category_ = 0;
+    int searchedCategory_ = 0;         // the category of the running search
+    bool filterStatus_ = false;        // the status line is the filter's note
     SearchResultModel results_;
     bool loading_ = false;
     bool hasMore_ = false;

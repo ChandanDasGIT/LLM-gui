@@ -30,8 +30,9 @@ struct Tag {
 };
 
 // Page 1 is the first page; later pages are asked for with the "HX-Request: true" header.
-// Cloud-only models are left out (c=local).
-std::string searchPath(std::string_view query, int page);
+// Cloud-only models are left out (c=local); capabilities ("vision", "thinking", ...) are the
+// site's own filters.
+std::string searchPath(std::string_view query, int page, const std::vector<std::string>& capabilities = {});
 SearchPage parseSearch(std::string_view html);
 
 std::string tagsPath(std::string_view modelName);

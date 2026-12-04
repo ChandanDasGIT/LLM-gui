@@ -28,7 +28,8 @@ struct Quant {
     std::string installName;                // "hf.co/user/repo:Q4_K_M"
 };
 
-std::string searchPath(std::string_view query);
+// pipeline: a model type such as "text-generation"; empty for any.
+std::string searchPath(std::string_view query, std::string_view pipeline = {});
 std::vector<Repo> parseSearch(std::string_view json, std::string* error = nullptr);
 // The rel="next" address of a Link header, as a path and query ("/api/models?...&cursor=...").
 std::string nextPath(std::string_view linkHeader);

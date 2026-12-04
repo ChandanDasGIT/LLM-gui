@@ -96,6 +96,75 @@ bool passes(Censorship filter, bool uncensored)
     return true;
 }
 
+CategorySearch categorySearch(Category category, bool ollama)
+{
+    CategorySearch c;
+    switch (category) {
+    case Category::All:
+        c.name = "All";
+        c.tip = "No category filter";
+        break;
+    case Category::General:
+        c.name = "General";
+        if (ollama) {
+            c.ollamaSkipEmbedding = true;
+            c.tip = "Every model except embedding models (ollama.com's labels)";
+        } else {
+            c.huggingFacePipeline = "text-generation";
+            c.tip = "Text generation models (Hugging Face's model type)";
+        }
+        break;
+    case Category::Coding:
+        c.name = "Coding?";
+        c.words = {"coder", "code"};
+        c.tip = "A guess: the name, description or tags contain \"coder\" or \"code\"";
+        break;
+    case Category::Reasoning:
+        if (ollama) {
+            c.name = "Reasoning";
+            c.ollamaCapabilities = {"thinking"};
+            c.tip = "Thinking models (ollama.com's label)";
+        } else {
+            c.name = "Reasoning?";
+            c.words = {"reasoning", "thinking"};
+            c.tip = "A guess: the name or tags contain \"reasoning\" or \"thinking\"";
+        }
+        break;
+    case Category::Writing:
+        c.name = "Writing?";
+        c.words = {"creative", "writer"};
+        c.tip = "A guess: the name, description or tags contain \"creative\" or \"writer\"";
+        break;
+    case Category::Vision:
+        c.name = "Vision";
+        if (ollama) {
+            c.ollamaCapabilities = {"vision"};
+            c.tip = "Models that see images (ollama.com's label)";
+        } else {
+            c.huggingFacePipeline = "image-text-to-text";
+            c.tip = "Image and text models (Hugging Face's model type)";
+        }
+        break;
+    case Category::FitsGpu:
+        c.name = "Fits my GPU";
+        c.byFit = true;
+        c.tip = "Results with a download that fits this machine's scanned graphics card";
+        break;
+    }
+    return c;
+}
+
+bool containsAnyWord(std::string_view text, const std::vector<std::string>& words)
+{
+    if (words.empty()) return true;
+    std::string lower(text);
+    for (char& ch : lower)
+        if (ch >= 'A' && ch <= 'Z') ch = char(ch - 'A' + 'a');
+    for (const auto& word : words)
+        if (lower.find(word) != std::string::npos) return true;
+    return false;
+}
+
 int fitRank(Fit fit)
 {
     switch (fit) {

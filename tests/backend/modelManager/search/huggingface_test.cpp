@@ -25,6 +25,7 @@ TEST(huggingface, paths_and_paging)
     CHECK(huggingface::searchPath("") == "/api/models?filter=gguf&sort=downloads&limit=20"
                                          "&expand[]=downloads&expand[]=likes&expand[]=tags&expand[]=gated&expand[]=pipeline_tag");
     CHECK(huggingface::searchPath("qwen 3").ends_with("&search=qwen%203"));
+    CHECK(huggingface::searchPath("qwen", "image-text-to-text").ends_with("&pipeline_tag=image-text-to-text&search=qwen"));
     CHECK(huggingface::filesPath("unsloth/Qwen3-30B-A3B-GGUF") == "/api/models/unsloth/Qwen3-30B-A3B-GGUF/tree/main?recursive=true");
     CHECK(huggingface::nextPath(R"(<https://huggingface.co/api/models?search=q&cursor=eyJ9>; rel="next")")
           == "/api/models?search=q&cursor=eyJ9");

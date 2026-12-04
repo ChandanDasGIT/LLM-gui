@@ -94,6 +94,36 @@ TEST(modelfit, sort_orders)
     CHECK((modelfit::sortDownloads(sizes, hw, SortOrder::Relevance) == V{0, 1, 2, 3}));
 }
 
+TEST(modelfit, categories)
+{
+    using modelfit::Category;
+    const auto general = modelfit::categorySearch(Category::General, true);
+    CHECK(general.name == "General" && general.ollamaSkipEmbedding && general.words.empty());
+    CHECK(modelfit::categorySearch(Category::General, false).huggingFacePipeline == "text-generation");
+    const auto coding = modelfit::categorySearch(Category::Coding, true);
+    CHECK(coding.name == "Coding?" && (coding.words == std::vector<std::string>{"coder", "code"}));
+    CHECK(modelfit::categorySearch(Category::Coding, false).words == coding.words);
+    const auto reasoning = modelfit::categorySearch(Category::Reasoning, true);
+    CHECK(reasoning.name == "Reasoning" && (reasoning.ollamaCapabilities == std::vector<std::string>{"thinking"}));
+    CHECK(reasoning.words.empty());
+    const auto hfReasoning = modelfit::categorySearch(Category::Reasoning, false);
+    CHECK(hfReasoning.name == "Reasoning?" && hfReasoning.ollamaCapabilities.empty() && hfReasoning.words.size() == 2);
+    CHECK(modelfit::categorySearch(Category::Writing, true).name == "Writing?");
+    CHECK((modelfit::categorySearch(Category::Vision, true).ollamaCapabilities == std::vector<std::string>{"vision"}));
+    CHECK(modelfit::categorySearch(Category::Vision, false).huggingFacePipeline == "image-text-to-text");
+    CHECK(modelfit::categorySearch(Category::FitsGpu, true).byFit && modelfit::categorySearch(Category::All, false).tip.size() > 0);
+    for (int i = 0; i < modelfit::categoryCount; ++i)
+        for (bool ollama : {true, false}) {
+            const auto c = modelfit::categorySearch(Category(i), ollama);
+            CHECK(!c.name.empty() && !c.tip.empty());
+            CHECK((c.name.back() == '?') == !c.words.empty());   // only word guesses end in "?"
+        }
+
+    CHECK(modelfit::containsAnyWord("qwen3-CODER", {"coder", "code"}));
+    CHECK(modelfit::containsAnyWord("anything", {}));
+    CHECK(!modelfit::containsAnyWord("llama3", {"coder", "code"}));
+}
+
 TEST(modelfit, uncensored_search_words)
 {
     CHECK((modelfit::uncensoredSearchWords() == std::vector<std::string>{"uncensored", "abliterated"}));
